@@ -25,7 +25,7 @@ from app.models.almacen import AlmacenConsulta
 from app.models.sales import SalesOrder
 from app.models.product import Product
 from app.models.user import User
-from app.services.empaquetado import componentes_de, sku_limpio
+from app.services.empaquetado import componentes_de, clave_de_combo
 
 router = APIRouter(prefix="/api/almacen", tags=["almacen"])
 
@@ -142,7 +142,8 @@ def buscar_orden(
 
     lineas, piezas = [], 0
     for f in filas:
-        clave = sku_limpio(f.seller_sku, f.sku)
+        clave = clave_de_combo(f.seller_sku, f.sku, combos,
+                               plataforma=f.platform)
         trozos = componentes_de(clave, f.product_name, f.quantity, combos,
                                 plataforma=f.platform, skus_de_mapa=skus_de_mapa)
         piezas += sum(t["cantidad"] for t in trozos)

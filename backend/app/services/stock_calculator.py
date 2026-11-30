@@ -118,6 +118,37 @@ def _load_orders_df(db: Session, store_id: str):
     return df.copy() if not df.empty else df
 
 
+def _clave_de_combo(df, combo_dict: dict):
+    """Con que se busca el combo de cada linea. El ID del anuncio manda.
+
+    `sales_orders.sku` guarda el identificador que da la plataforma -- el
+    "SKU ID" de TikTok y el numerico de TEMU -- y es el unico dato que
+    distingue dos anuncios distintos con el mismo seller SKU. AV-BMBW cuelga
+    de dos: uno son tres frascos y el otro tres frascos + tres roll-on.
+    Descontando por las letras los dos restaban tres perfumes y los roll-on
+    no los quitaba nadie.
+
+    La clave lleva el canal delante (`tiktok:1732...`) porque `combos` no
+    tiene columna de plataforma y los dos IDs son numeros pelados: sin el
+    canal, un numero que coincidiera haria que el combo de un anuncio de
+    TikTok descontara en una venta de TEMU.
+
+    Es la misma regla que `empaquetado.clave_de_combo`, y
+    `backend/tests/test_empaquetado.py` compara los dos lados caso a caso.
+    Si se separan, el almacen empaqueta una cosa y el stock descuenta otra.
+    """
+    import pandas as pd
+    if "SKU ID" not in df.columns:
+        return df["SKU_ID_Clean"]
+    canal = (df["Platform"].astype(str).str.strip().str.lower()
+             if "Platform" in df.columns
+             else pd.Series("tiktok", index=df.index))
+    canal = canal.where(canal.ne("") & canal.ne("nan"), "tiktok")
+    bruto = df["SKU ID"].astype(str).str.strip()
+    anuncio = (canal + ":" + bruto).where(bruto.ne("") & bruto.ne("nan"), "")
+    return anuncio.where(anuncio.isin(combo_dict), df["SKU_ID_Clean"])
+
+
 def decompose_orders(df, combo_dict: dict, db: Session = None, store_id: str = None):
     import pandas as pd
     if df.empty:
@@ -156,7 +187,8 @@ def decompose_orders(df, combo_dict: dict, db: Session = None, store_id: str = N
         ((platform_col == "amazon")  & df["SKU_ID_Clean"].isin(amz_expanded_skus)) |
         ((platform_col == "walmart") & df["SKU_ID_Clean"].isin(wmt_expanded_skus))
     )
-    is_combo = df["SKU_ID_Clean"].isin(combo_dict) & ~already_expanded
+    clave = _clave_de_combo(df, combo_dict)
+    is_combo = clave.isin(combo_dict) & ~already_expanded
 
     # Non-combo rows — vectorized, no iteration
     non_combo = df[~is_combo].copy()
@@ -167,8 +199,8 @@ def decompose_orders(df, combo_dict: dict, db: Session = None, store_id: str = N
 
     # Combo rows — iterate only this small subset
     combo_rows = []
-    for _, order in df[is_combo].iterrows():
-        for comp in combo_dict[order["SKU_ID_Clean"]]:
+    for idx, order in df[is_combo].iterrows():
+        for comp in combo_dict[clave.loc[idx]]:
             row = order.copy()
             row["ComponentKey"] = comp["product"]
             row["ComponentQty"] = order["Quantity"] * comp["units"]
@@ -352,14 +384,20 @@ def get_unknown_combo_skus(db: Session, store_id: str, brand_slug: str | None = 
     # no esté en combos sigue siendo 'sin asignar' (combo nuevo aunque el producto exista).
     known_lower = known_combo_lower | known_product_lower | known_walmart_lower | known_amazon_lower
 
-    order_skus = orders_df['SKU_ID_Clean'].dropna().unique()
-    sku_map = {s.strip().lower(): s for s in order_skus if s and s != 'nan'}
-    unknown_originals = [orig for lower, orig in sku_map.items() if lower not in known_lower]
-
-    if not unknown_originals:
+    # Por la MISMA clave con la que se descuenta, no por el seller SKU: un
+    # anuncio con combo propio ya no sale como "sin asignar" aunque sus
+    # letras no esten dadas de alta en ningun sitio.
+    #
+    # Lo que esta pantalla sigue sin ver es el anuncio SIN combo propio cuyo
+    # seller SKU si existe: descuenta, aunque puede que lo que no es suyo.
+    # Ese caso no es "sin asignar", es una colision, y lo saca
+    # `colision_skus`.
+    claves = _clave_de_combo(orders_df, combo_dict).astype(str).str.strip()
+    conocida = claves.str.lower().isin(known_lower)
+    df = orders_df[claves.ne('') & claves.ne('nan') & ~conocida].copy()
+    if df.empty:
         return []
-
-    df = orders_df[orders_df['SKU_ID_Clean'].isin(unknown_originals)].copy()
+    df['SKU_ID_Clean'] = claves[df.index]
     summary = df.groupby('SKU_ID_Clean').agg(
         product_name=('Product Name', 'first'),
         order_count=('Order ID', 'nunique'),
@@ -389,7 +427,8 @@ def get_sku_origins(db: Session, store_id: str, brand_slug: str | None = None) -
     if orders_df is None or orders_df.empty:
         return []
 
-    combo_lower = {k.strip().lower() for k in _build_combo_dict(db, store_id)}
+    combo_dict_origins = _build_combo_dict(db, store_id)
+    combo_lower = {k.strip().lower() for k in combo_dict_origins}
     amz = {r[0].strip().lower() for r in db.execute(_text(
         "SELECT amazon_sku FROM amazon_sku_map WHERE store_id = :sid"),
         {"sid": store_id}).fetchall() if r[0]}
@@ -403,7 +442,11 @@ def get_sku_origins(db: Session, store_id: str, brand_slug: str | None = None) -
     if "Platform" not in df.columns:
         df["Platform"] = "tiktok"
     df["_plat"] = df["Platform"].astype(str).str.lower().fillna("tiktok")
-    df["_sku"] = df["SKU_ID_Clean"].astype(str).str.strip()
+    # Por la MISMA clave con la que se descuenta: si el anuncio tiene combo
+    # propio, la fila sale a su nombre. Agrupando por el seller SKU, los dos
+    # anuncios de AV-BMBW salian en una sola linea y la pantalla decia
+    # "Combo" aunque uno de los dos no descontara lo suyo.
+    df["_sku"] = _clave_de_combo(df, combo_dict_origins).astype(str).str.strip()
     df = df[df["_sku"].ne("") & df["_sku"].ne("nan")]
     if df.empty:
         return []
