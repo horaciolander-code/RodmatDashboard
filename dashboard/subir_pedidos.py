@@ -26,8 +26,15 @@ from api_client import api_post
 # Se miran en minusculas, asi que no vale ninguna que solo cambie de caja:
 # TikTok manda "Product Name" y Temu "product name", y "Quantity" no es
 # "quantity purchased".
+#
+# Y tiene que ser una columna que la OTRA tienda no traiga. Aqui estuvo
+# "order status" como huella de TikTok, y el export de Temu trae una columna
+# llamada exactamente asi: el portero devolvia "TikTok" para un fichero de
+# Temu y no dejaba subirlo. El test no lo vio porque su cabecera de Temu
+# estaba escrita a mano y se la habia saltado. Las de ahora salen de los dos
+# exports de verdad, comprobadas columna a columna el 30-nov-2026.
 COLUMNAS_PROPIAS = {
-    "TikTok": ("seller sku", "order status", "created time"),
+    "TikTok": ("seller sku", "order substatus", "created time"),
     "Temu": ("contribution sku", "order item status", "quantity purchased"),
 }
 
@@ -49,13 +56,22 @@ def de_quien_es(datos):
     Devuelve None cuando no reconoce ninguna de las dos. A proposito: si
     manana TikTok renombra una columna, el almacen sigue pudiendo subir. Solo
     se planta cuando ve que el fichero es claramente de la otra tienda.
+
+    Cuenta las huellas de las dos y pide un ganador claro, en vez de devolver
+    la primera que acierte. Asi una columna que se cuele en las dos listas no
+    decide nada por si sola: lo que decide es cual de las dos tiendas deja
+    mas rastro. En empate no se planta — prefiere dejar subir y que el
+    backend diga que falta.
     """
     lineas = (datos or b"")[:8192].decode("utf-8-sig", "ignore").splitlines()
     cabecera = lineas[0].lower() if lineas else ""
-    for tienda, columnas in COLUMNAS_PROPIAS.items():
-        if any(c in cabecera for c in columnas):
-            return tienda
-    return None
+    puntos = sorted(
+        ((sum(1 for c in columnas if c in cabecera), tienda)
+         for tienda, columnas in COLUMNAS_PROPIAS.items()),
+        reverse=True)
+    mejor, tienda = puntos[0]
+    segunda = puntos[1][0] if len(puntos) > 1 else 0
+    return tienda if mejor and mejor > segunda else None
 
 
 def _contar_lo_que_hizo(hecho):
