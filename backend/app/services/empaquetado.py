@@ -8,8 +8,14 @@ contra `stock_calculator.decompose_orders`, que es quien mueve el stock.
 
 Las dos reglas que no son obvias:
 
-  El SKU bueno es `seller_sku` y, si viene vacio, el `sku` numerico de la
-  plataforma. Es lo que stock_calculator llama SKU_ID_Clean.
+  Manda el ID del anuncio, no las letras. `sales_orders.sku` guarda el
+  identificador que da la plataforma: el "SKU ID" de TikTok y el "SKU ID"
+  numerico de TEMU. Un seller SKU NO identifica un producto -- AV-BMBW
+  cuelga de dos anuncios de TikTok, uno de 3 frascos y otro de 3 frascos +
+  3 roll-on, y descontando por las letras los dos restaban tres perfumes.
+  Asi que si hay un combo dado de alta para el ID del anuncio, ese gana.
+  Solo cuando no lo hay se cae al seller_sku, que es como funciono siempre
+  y es lo que mantiene vivo todo el historico.
 
   En Amazon y Walmart, si el SKU esta en el sku_map de su canal, el
   importador YA multiplico la cantidad al insertar la venta. Aplicar
@@ -29,6 +35,46 @@ def sku_limpio(seller_sku, sku) -> str:
         if texto and texto.lower() != "nan":
             return texto
     return ""
+
+
+def id_de_anuncio(plataforma, sku) -> str:
+    """El ID del anuncio con su canal delante: `tiktok:1732481303921464213`.
+
+    Lleva el canal porque `combos` no tiene columna de plataforma y los dos
+    IDs son numeros pelados. Hoy no chocan por longitud -- TikTok manda 19
+    digitos y TEMU 15 -- pero "hoy no chocan" es justo la clase de supuesto
+    que revienta un inventario sin avisar: un numero que coincidiera haria
+    que el combo de un anuncio de TikTok descontara en una venta de TEMU.
+
+    Con el canal delante da igual: el mismo numero en dos sitios son dos
+    claves distintas, y el mismo seller SKU puede descontar cosas distintas
+    en cada tienda sin que nadie tenga que acordarse de nada.
+    """
+    anuncio = str(sku).strip() if sku is not None else ""
+    if not anuncio or anuncio.lower() == "nan":
+        return ""
+    canal = str(plataforma or "tiktok").strip().lower() or "tiktok"
+    return f"{canal}:{anuncio}"
+
+
+def clave_de_combo(seller_sku, sku, combos, *, plataforma=None) -> str:
+    """Con que buscar el combo de esta linea. El ID del anuncio manda.
+
+    Si hay un combo dado de alta para `canal:id_de_anuncio`, gana ese: es el
+    unico dato que distingue dos anuncios distintos con el mismo seller SKU.
+    AV-BMBW cuelga de dos anuncios de TikTok, uno de tres frascos y otro de
+    tres frascos + tres roll-on; por las letras los dos restaban lo mismo.
+
+    Si no lo hay, se cae al seller_sku. Esa caida es a proposito y no es un
+    parche: los combos por anuncio se dan de alta uno a uno, y hasta que
+    esten todos, los que falten tienen que descontar como siempre. Lo que ya
+    no puede pasar es que las letras ganen cuando el anuncio esta dado de
+    alta.
+    """
+    anuncio = id_de_anuncio(plataforma, sku)
+    if anuncio and anuncio in (combos or {}):
+        return anuncio
+    return sku_limpio(seller_sku, sku)
 
 
 def ya_venia_expandida(plataforma, clave, skus_de_mapa) -> bool:

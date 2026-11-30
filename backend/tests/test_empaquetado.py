@@ -23,7 +23,8 @@ import _stubs
 _stubs.instalar()
 
 import pandas as pd
-from app.services.empaquetado import (componentes_de, sku_limpio,
+from app.services.empaquetado import (clave_de_combo, componentes_de,
+                                      id_de_anuncio, sku_limpio,
                                       total_piezas, ya_venia_expandida)
 from app.services.stock_calculator import decompose_orders
 
@@ -130,6 +131,101 @@ def test_el_total_de_piezas_suma_el_pedido_entero():
     lineas = [componentes_de("AV-FOBM/3", "pack", 2, COMBOS),
               componentes_de("AV-IP", "Imari", 3, COMBOS)]
     assert total_piezas(lineas) == 9
+
+
+# ── el ID del anuncio manda sobre el seller SKU ─────────────────────────────
+#
+# AV-BMBW cuelga de DOS anuncios de TikTok: uno son tres frascos y el otro
+# son los tres frascos mas tres roll-on. Mientras se descontaba por las
+# letras, los dos restaban tres perfumes y los roll-on del pack de seis no
+# los quitaba nadie. Son 22 pedidos de produccion.
+
+SEIS = "tiktok:1732481303921464213"
+TRES = "tiktok:1732088402749985685"
+
+COMBOS_POR_ANUNCIO = {
+    "AV-BMBW": [{"product": "Black Suede", "product_id": "p1", "units": 1},
+                {"product": "Mesmerize Blue", "product_id": "p2", "units": 1},
+                {"product": "Wild Country", "product_id": "p3", "units": 1}],
+    SEIS: [{"product": "Black Suede", "product_id": "p1", "units": 1},
+           {"product": "Mesmerize Blue", "product_id": "p2", "units": 1},
+           {"product": "Wild Country", "product_id": "p3", "units": 1},
+           {"product": "Black Suede roll-on", "product_id": "p4", "units": 1},
+           {"product": "Mesmerize Blue roll-on", "product_id": "p5", "units": 1},
+           {"product": "Wild Country roll-on", "product_id": "p6", "units": 1}],
+    TRES: [{"product": "Black Suede", "product_id": "p1", "units": 1},
+           {"product": "Mesmerize Blue", "product_id": "p2", "units": 1},
+           {"product": "Wild Country", "product_id": "p3", "units": 1}],
+    # El MISMO numero que el anuncio de seis, pero en TEMU. Es otro producto.
+    "temu:1732481303921464213": [
+        {"product": "Imari roll-on", "product_id": "p9", "units": 12}],
+}
+
+
+def _las_dos_vistas(seller_sku, sku, nombre, cantidad, plataforma="tiktok"):
+    """Lo que ve el almacen y lo que ve el stock, para la misma linea."""
+    clave = clave_de_combo(seller_sku, sku, COMBOS_POR_ANUNCIO,
+                           plataforma=plataforma)
+    almacen = sorted((p["producto"], int(p["cantidad"])) for p in componentes_de(
+        clave, nombre, cantidad, COMBOS_POR_ANUNCIO, plataforma=plataforma))
+
+    df = pd.DataFrame([{
+        "SKU_ID_Clean": sku_limpio(seller_sku, sku), "SKU ID": sku,
+        "Product Name": nombre, "Quantity": cantidad, "Platform": plataforma,
+    }])
+    salida = decompose_orders(df, COMBOS_POR_ANUNCIO)
+    stock = sorted((r["ComponentKey"], int(r["ComponentQty"]))
+                   for _, r in salida.iterrows())
+    return almacen, stock
+
+
+def test_dos_anuncios_con_el_mismo_seller_sku_descuentan_distinto():
+    """El caso de verdad: mismas letras, piezas distintas."""
+    seis, _ = _las_dos_vistas("AV-BMBW", "1732481303921464213", "6 PACK", 1)
+    tres, _ = _las_dos_vistas("AV-BMBW", "1732088402749985685", "3PACK", 1)
+    assert len(seis) == 6, seis
+    assert len(tres) == 3, tres
+    assert ("Wild Country roll-on", 1) in seis
+    assert ("Wild Country roll-on", 1) not in tres
+
+
+def test_el_almacen_empaqueta_lo_que_el_stock_descuenta_tambien_por_anuncio():
+    """Si estos dos se separan, el descuadre no deja rastro."""
+    for seller, sku, nombre, cantidad, plat in [
+        ("AV-BMBW", "1732481303921464213", "6 PACK", 1, "tiktok"),
+        ("AV-BMBW", "1732481303921464213", "6 PACK", 3, "tiktok"),
+        ("AV-BMBW", "1732088402749985685", "3PACK", 2, "tiktok"),
+        ("AV-BMBW", "9999999999999999999", "sin combo propio", 1, "tiktok"),
+        ("AV-BMBW", "1732481303921464213", "en TEMU", 1, "temu"),
+    ]:
+        almacen, stock = _las_dos_vistas(seller, sku, nombre, cantidad, plat)
+        assert almacen == stock, (
+            f"{seller}/{sku} x{cantidad} en {plat}: "
+            f"almacen={almacen} stock={stock}")
+
+
+def test_el_mismo_numero_en_dos_plataformas_son_dos_anuncios():
+    """Sin el canal delante, el combo de un anuncio de TikTok descontaria en
+    una venta de TEMU. Hoy no chocan por longitud, pero eso no es garantia."""
+    assert id_de_anuncio("tiktok", "123") != id_de_anuncio("temu", "123")
+    en_temu, _ = _las_dos_vistas("AV-BMBW", "1732481303921464213",
+                                 "Imari x12", 1, "temu")
+    assert en_temu == [("Imari roll-on", 12)]
+
+
+def test_sin_combo_propio_el_anuncio_cae_al_seller_sku():
+    """Los combos por anuncio se dan de alta uno a uno. Hasta que esten
+    todos, lo que falte tiene que descontar como siempre."""
+    almacen, stock = _las_dos_vistas("AV-BMBW", "9999999999999999999",
+                                     "anuncio nuevo", 1)
+    assert almacen == stock
+    assert len(almacen) == 3
+
+
+def test_una_linea_sin_sku_de_anuncio_no_revienta():
+    for vacio in (None, "", "nan"):
+        assert clave_de_combo("AV-BMBW", vacio, COMBOS_POR_ANUNCIO) == "AV-BMBW"
+
 
 
 if __name__ == "__main__":
