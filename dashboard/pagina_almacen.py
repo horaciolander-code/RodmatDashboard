@@ -332,6 +332,28 @@ def _almacen_empaquetar():
         if not parecidas:
             st.error(f"No hay ninguna orden que contenga «{numero}».")
             return
+        # Una sola parecida se abre sola. Quien empaqueta teclea de pie, con
+        # la caja en una mano, y cuando no hay nada que elegir el boton
+        # "Abrir esta orden" era un clic que no decidia nada: siempre la
+        # misma. Se sigue diciendo igual de claro que el numero tecleado no
+        # existe y cual se esta enseñando, con su fecha y su canal.
+        #
+        # No se pasa por la caja de busqueda (ver _abrir_la_parecida): a
+        # estas alturas de la pasada ya esta pintada y Streamlit no deja
+        # escribirla. Se pide la orden y se pinta aqui mismo.
+        if len(parecidas) == 1:
+            unica = parecidas[0]
+            st.warning(f"No hay ninguna orden «{numero}». Esta es la unica "
+                       f"que se parece:  {_etiqueta_de_parecida(unica)}")
+            abierta = _pedido(unica["orden"])
+            if abierta is None:
+                return
+            if not abierta.get("encontrada"):
+                st.error(f"La orden {unica['orden']} ya no esta.")
+                return
+            _ficha_del_pedido(abierta)
+            return
+
         st.warning(f"No hay una orden exacta. {len(parecidas)} que se parecen, "
                    "de la mas reciente a la mas antigua:")
         etiquetas = {_etiqueta_de_parecida(p): p["orden"] for p in parecidas}

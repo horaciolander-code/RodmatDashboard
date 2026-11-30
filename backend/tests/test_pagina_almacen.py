@@ -191,7 +191,11 @@ class _StreamlitFalso(types.ModuleType):
 
         Si lleva on_click lo ejecuta como Streamlit: al principio de la pasada,
         antes de pintar ningun widget. De ahi `en_callback`.
+
+        Deja rastro con su etiqueta para poder comprobar que un boton NO se
+        pinta: un clic que no decide nada es tiempo del almacen.
         """
+        self.pintado.append(f"BOTON:{label}")
         self._apunta(key, False)
         if key not in self.pulsados:
             return False
@@ -296,6 +300,17 @@ PARECIDAS_CON_FECHA = {
          "fecha": (_HOY - _dt.timedelta(days=400)).isoformat(), "plataforma": "temu"},
     ]}
 
+# Una sola parecida: el caso de un numero de orden de Temu tecleado por la
+# cola. El almacen se quejo de que el boton "Abrir esta orden" era un clic
+# de mas cuando no habia nada que elegir.
+UNA_PARECIDA = {
+    "orden": "3192712", "encontrada": False, "lineas": [], "total_piezas": 0,
+    "parecidas": [
+        {"orden": "PO-211-20015663043192712",
+         "fecha": (_HOY - _dt.timedelta(days=0)).isoformat(),
+         "plataforma": "temu"},
+    ]}
+
 PEDIDO_VIEJO = dict(PEDIDO_CON_PACK,
                     fecha=(_HOY - _dt.timedelta(days=95)).isoformat())
 PEDIDO_DE_HOY = dict(PEDIDO_CON_PACK, fecha=_HOY.isoformat())
@@ -310,7 +325,7 @@ EXISTENCIAS = [
 
 def _pintar(orden_escrita="", datos=None, existencias=None, pulsa=None,
             csv=None, respuesta_subida=None, csv_temu=None,
-            respuesta_temu=None):
+            respuesta_temu=None, otras_ordenes=None):
     _st.pintado.clear()
     _st.session_state.pintados.clear()
     _st.pulsados = {pulsa} if pulsa else set()
@@ -322,6 +337,8 @@ def _pintar(orden_escrita="", datos=None, existencias=None, pulsa=None,
     _api.subidas = []
     if datos is not None:
         _api.respuestas[f"/almacen/orden/{orden_escrita}"] = datos
+    for numero, cuerpo in (otras_ordenes or {}).items():
+        _api.respuestas[f"/almacen/orden/{numero}"] = cuerpo
     if existencias is not None:
         _api.respuestas["/almacen/resumen"] = existencias
     if respuesta_subida is not None:
@@ -376,6 +393,41 @@ def test_un_pedido_sin_lineas_no_divide_por_cero():
 def test_una_orden_que_no_existe_ofrece_las_parecidas():
     salida = _pintar("999999", NO_ENCONTRADO)
     assert "2 que se parecen" in salida
+
+
+def test_una_sola_parecida_se_abre_sola_sin_tocar_el_boton():
+    """El clic no decidia nada: solo habia una a la que ir.
+
+    Lo pidio el almacen el 30-nov-2026. Tiene que salir la ficha del pedido
+    —con sus piezas— sin pulsar nada, y sin que aparezca el boton.
+    """
+    salida = _pintar("3192712", UNA_PARECIDA,
+                     otras_ordenes={"PO-211-20015663043192712": PEDIDO_CON_PACK})
+    assert "BOTON:Abrir esta orden" not in salida
+    assert "PROGRESO" in salida, "no se ha pintado la ficha del pedido"
+
+
+def test_la_que_se_abre_sola_dice_cual_es_y_de_cuando():
+    """Se enseña una orden que NO es la que se tecleo: hay que decirlo."""
+    salida = _pintar("3192712", UNA_PARECIDA,
+                     otras_ordenes={"PO-211-20015663043192712": PEDIDO_CON_PACK})
+    assert "AVISO:" in salida
+    assert "3192712" in salida
+    assert "PO-211-20015663043192712" in salida
+    assert "TEMU" in salida
+
+
+def test_con_varias_parecidas_se_sigue_eligiendo():
+    """Cuando hay que elegir, el boton tiene que seguir estando."""
+    salida = _pintar("999999", NO_ENCONTRADO)
+    assert "BOTON:Abrir esta orden" in salida
+
+
+def test_si_la_unica_parecida_se_ha_borrado_se_dice_en_vez_de_callar():
+    salida = _pintar("3192712", UNA_PARECIDA,
+                     otras_ordenes={"PO-211-20015663043192712": SIN_PARECIDAS})
+    assert "ERROR:" in salida
+    assert "ya no esta" in salida
 
 
 def test_sin_parecidas_se_dice_claro_y_no_se_ofrece_nada():
