@@ -708,14 +708,53 @@ def test_ningun_boton_escribe_la_clave_de_un_widget_fuera_del_callback():
 
 # ── la caja de subir el CSV y el sitio de la caja del numero ───────────────
 
-# Las cabeceras de verdad de cada export, que es lo unico que mira el
-# portero de subir_pedidos. La de TikTok no trae ni una columna de Temu y al
-# contrario; "Product Name" y "product name" son la misma en minusculas, por
-# eso ninguna de las dos huellas las usa.
-CABECERA_TIKTOK = (b"Order ID,Order Status,Seller SKU,Product Name,"
-                   b"Quantity,Created Time")
-CABECERA_TEMU = (b"Order ID,order item status,contribution sku,"
-                 b"SKU ID,quantity purchased,purchase date,product name")
+# Las cabeceras ENTERAS de los dos exports de verdad, copiadas tal cual el
+# 30-nov-2026. Son lo unico que mira el portero de subir_pedidos.
+#
+# Enteras a proposito. La de Temu estuvo escrita a mano y recortada, y lo que
+# se le habia caido era justo "order status" -- una columna que Temu TAMBIEN
+# trae y que el portero usaba como huella de TikTok. Con la cabecera de
+# mentira el test pasaba; con el fichero de verdad el almacen no podia subir
+# sus pedidos de Temu. Una cabecera inventada solo prueba lo que uno ya cree.
+#
+# "Product Name" y "product name" son la misma en minusculas, por eso
+# ninguna de las dos huellas la usa.
+CABECERA_TIKTOK = (
+    b"Order ID,Order Status,Order Substatus,Cancelation/Return "
+    b"Type,Normal or Pre-order,SKU ID,Seller SKU,Product ID,Product "
+    b"Name,Variation,\" Virtual Bundle Seller SKU\",Quantity,Sku "
+    b"Quantity of return,SKU Unit Original Price,SKU Subtotal Before"
+    b" Discount,SKU Platform Discount,SKU Seller Discount,SKU "
+    b"Subtotal After Discount,Shipping Fee After Discount,Original "
+    b"Shipping Fee,Shipping Fee Seller Discount,Co-Funded Shipping "
+    b"Fee Discount,Shipping Fee Platform Discount,Payment platform "
+    b"discount,Retail Delivery Fee,Taxes,Order Amount,Order Refund "
+    b"Amount,Created Time,Paid Time,RTS Time,Shipped Time,Delivered "
+    b"Time,Cancelled Time,Cancel By,Cancel Reason,Fulfillment "
+    b"Type,Warehouse Name,Tracking ID,Delivery Option Type,Delivery "
+    b"Option,Shipping Provider Name,Buyer Message,Buyer "
+    b"Nickname,Buyer Username,Recipient,Phone "
+    b"#,Country,State,City,Zipcode,Address Line 1,Address Line "
+    b"2,Delivery Instruction,Payment Method,Weight(kg),Product "
+    b"Category,Package ID,Seller Note,Shipping Information,Combined "
+    b"Listing,Order Channel,Creator Handle"
+)
+CABECERA_TEMU = (
+    b"Order ID,order status,Fulfillment mode,Logistics service "
+    b"suggestion,Order item ID,order item status,Logistics "
+    b"status,product name by customer order,product "
+    b"name,variation,product type,contribution sku,SKU ID,quantity "
+    b"purchased,quantity to ship,quantity shipped,quantity "
+    b"canceled,recipient name,recipient first name,recipient last "
+    b"name,recipient phone number,ship address 1,ship address 2,ship"
+    b" address 3,district,ship city,ship state,ship postal code "
+    b"(Must be shipped to the following zip code.),ship "
+    b"country,purchase date,latest shipping time,latest delivery "
+    b"time,iPhone serial number,virtual email,activity goods base "
+    b"price,goods base price,tracking number,carrier,order "
+    b"settlement status,keep proof of shipment before "
+    b"delivery,Shipping template,Shipping address"
+)
 
 
 class _FicheroFalso:
@@ -897,6 +936,38 @@ def test_de_quien_es_reconoce_las_dos_cabeceras():
     assert sub.de_quien_es(CABECERA_TEMU) == "Temu"
     assert sub.de_quien_es(b"") is None
     assert sub.de_quien_es(None) is None
+
+
+def test_ninguna_huella_vale_para_las_dos_tiendas():
+    """El fallo del 30-nov: "order status" estaba como huella de TikTok y
+    Temu trae esa columna. Una huella que aparece en los dos exports no
+    distingue nada, y la que se mira primero se lleva el fichero."""
+    for tienda, otra in (("TikTok", CABECERA_TEMU), ("Temu", CABECERA_TIKTOK)):
+        ajena = otra.decode("utf-8-sig", "ignore").lower()
+        coladas = [c for c in sub.COLUMNAS_PROPIAS[tienda] if c in ajena]
+        assert not coladas, f"huella de {tienda} que la otra tienda tambien trae: {coladas}"
+
+
+def test_el_portero_no_se_fia_de_la_primera_huella_que_acierte():
+    """Aunque una se cuele en las dos listas, gana quien deja mas rastro.
+
+    Sin esto, el orden del diccionario decide, y eso es lo que rompio la
+    subida de Temu: bastaba una huella compartida para que ganase TikTok.
+    """
+    compartida = dict(sub.COLUMNAS_PROPIAS,
+                      TikTok=("order item status",) + sub.COLUMNAS_PROPIAS["TikTok"])
+    original = sub.COLUMNAS_PROPIAS
+    sub.COLUMNAS_PROPIAS = compartida
+    try:
+        assert sub.de_quien_es(CABECERA_TEMU) == "Temu"
+        assert sub.de_quien_es(CABECERA_TIKTOK) == "TikTok"
+    finally:
+        sub.COLUMNAS_PROPIAS = original
+
+
+def test_en_empate_deja_subir_en_vez_de_plantarse():
+    """Quedarse sin poder subir es peor que el aviso del backend."""
+    assert sub.de_quien_es(b"Order ID,SKU ID,product name") is None
 
 
 def test_de_quien_es_aguanta_bom_y_punto_y_coma():
