@@ -519,6 +519,38 @@ def apply_brand_filter_records(records, sku_key: str = "sku"):
 # ================================================================== #
 #  Per-tenant enabled platforms (defaults to all if not configured)
 # ================================================================== #
+_MESES = ("Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul",
+          "Ago", "Sep", "Oct", "Nov", "Dic")
+
+
+def etiqueta_de_mes(periodo, con_anio: bool = True) -> str:
+    """'2026-11' -> 'Nov 2026'. Lo que no reconozca lo devuelve tal cual.
+
+    Hace falta porque Plotly mira los valores del eje X y, si le damos
+    "2026-11", lo lee como una FECHA: pone el eje en dias y rotula "Nov 1,
+    Nov 15, Nov 29" debajo de un grafico que es MENSUAL. Las etiquetas no
+    caen bajo las barras, parece que faltan meses, y la barra de diciembre
+    (el mes en curso) se lee como si fuera el dia 29 de noviembre. Paso de
+    verdad el 1-dic-2026: el GMV de TEMU parecia roto y solo era el eje.
+
+    Con texto que no se puede confundir con una fecha, mas el eje forzado a
+    categorico donde se pinta, el problema no vuelve.
+    """
+    s = str(periodo or "").strip()
+    try:
+        anio, mes = s.split("-")[:2]
+        numero = int(mes)
+        # El rango se comprueba a mano: _MESES[0 - 1] seria _MESES[-1], o
+        # sea "Dic", y un mes 0 saldria por la pantalla como diciembre sin
+        # que nadie se entere.
+        if not 1 <= numero <= 12:
+            return s
+        nombre = _MESES[numero - 1]
+    except ValueError:
+        return s
+    return f"{nombre} {anio}" if con_anio else nombre
+
+
 ALL_PLATFORMS = ["tiktok", "amazon", "walmart", "temu"]
 
 def get_enabled_platforms() -> list[str]:
@@ -717,12 +749,16 @@ def page_overview():
         sel_year = st.session_state["ov_gmv_year"]
         if sel_year != "Todos":
             df_m = df_m[df_m["_Year"] == sel_year].reset_index(drop=True)
+        # El año solo se escribe cuando se ven varios; con un año elegido
+        # sobra y alarga la etiqueta.
+        df_m["_Mes"] = df_m["Month"].map(
+            lambda m: etiqueta_de_mes(m, con_anio=(sel_year == "Todos")))
         # Stacked bar: Tienda (base) + Afiliados (encima)
         fig = go.Figure()
         if "GMV_Tienda" in df_m.columns:
             fig.add_trace(go.Bar(
                 name="Ventas Tienda",
-                x=df_m["Month"], y=df_m["GMV_Tienda"],
+                x=df_m["_Mes"], y=df_m["GMV_Tienda"],
                 marker_color="#00D4FF",
                 text=df_m["GMV_Tienda"].apply(lambda v: f"${v/1000:.0f}k" if v > 0 else ""),
                 textposition="inside",
@@ -731,7 +767,7 @@ def page_overview():
         if "GMV_Afiliados" in df_m.columns:
             fig.add_trace(go.Bar(
                 name="Ventas Afiliados",
-                x=df_m["Month"], y=df_m["GMV_Afiliados"],
+                x=df_m["_Mes"], y=df_m["GMV_Afiliados"],
                 marker_color="#7B61FF",
                 text=df_m["GMV_Afiliados"].apply(lambda v: f"${v/1000:.0f}k" if v > 0 else ""),
                 textposition="inside",
@@ -740,7 +776,7 @@ def page_overview():
         # Totales encima de cada barra
         if "GMV" in df_m.columns:
             fig.add_trace(go.Scatter(
-                x=df_m["Month"], y=df_m["GMV"],
+                x=df_m["_Mes"], y=df_m["GMV"],
                 mode="text",
                 text=df_m["GMV"].apply(lambda v: f"${v/1000:.0f}k"),
                 textposition="top center",
@@ -752,6 +788,9 @@ def page_overview():
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
             xaxis_title="", yaxis_title="GMV ($)",
         )
+        # Categorico: una barra por mes, sin que Plotly invente una escala
+        # de dias por su cuenta.
+        fig.update_xaxes(type="category")
         st.plotly_chart(fig, use_container_width=True, key="ov_monthly")
 
     # Month filter buttons for daily chart
@@ -1304,8 +1343,10 @@ def page_afiliados():
         if cr_monthly:
             df_crm = pd.DataFrame(cr_monthly)
             monthly_agg = df_crm.groupby("Month")["GMV"].sum().reset_index()
-            fig = px.bar(monthly_agg, x="Month", y="GMV", text_auto="$.2s")
+            monthly_agg["Mes"] = monthly_agg["Month"].map(etiqueta_de_mes)
+            fig = px.bar(monthly_agg, x="Mes", y="GMV", text_auto="$.2s")
             fig.update_layout(height=350, margin=dict(t=10))
+            fig.update_xaxes(type="category")
             st.plotly_chart(fig, use_container_width=True, key="af_monthly")
     with col4:
         st.subheader("Creadores por Tipo de Contenido")
