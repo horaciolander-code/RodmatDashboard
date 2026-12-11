@@ -83,6 +83,105 @@ def parecido(a: str, b: str) -> float:
     return comunes / len(corto)
 
 
+# Los nombres de fragancia del maestro de productos, de mas especifico a mas
+# generico. Separan dos cosas que el parecido por palabras NO puede separar:
+# una errata y un pack al que le han cambiado el contenido.
+#
+# El 8-dic-2026 se agoto la crema de Imari y se sustituyo por otra en tres
+# anuncios de Temu sin tocar la foto. El titulo paso de "... and Imari" a
+# "... and Timeless": UNA palabra de veinte, asi que `parecido` daba 0,95 y
+# el resolutor devolvia SEGURA con la foto de Imari. El almacen habria
+# empaquetado la crema que ya no va. El umbral de parecido no puede arreglar
+# esto: se calibro para tragar erratas, y un cambio de fragancia ES del
+# tamano de una errata. Hace falta saber que palabras son nombres de
+# producto, y eso es esta lista.
+FRAGANCIAS = (
+    # Avon
+    "far away bali", "far away gold", "far away infinity",
+    "far away moroccan nights", "far away rio", "far away",
+    "imari amor", "imari seduction", "imari",
+    "haiku kioto", "haiku reflection", "haiku",
+    "rare amethyst", "rare diamonds", "rare gold", "rare pearls",
+    "rare platinum",
+    "mesmerize aqua", "mesmerize black", "mesmerize blue",
+    "black suede the blend", "black suede",
+    "wild country for her", "wild country",
+    "odyssey", "candid", "sweet honesty", "timeless", "night magic",
+    "today tomorrow always", "perceive",
+    # Atralia
+    "absolute chill", "albert einstein infinity", "matcha latte",
+    "rouge orchard", "sugar mallow", "tonka gold",
+    # Lattafa
+    "choco overdose", "cookie crave", "vanilla freak",
+    "whipped pleasure", "peace love",
+)
+
+# Una palabra mas corta que esto no distingue nada: "for", "and", "set".
+LARGO_MINIMO_PALABRA = 4
+
+
+def _sin_dobles(texto: str) -> str:
+    """Colapsa las letras repetidas: "odyssey" y "ODYSEY" acaban iguales.
+
+    La letra doblada es la errata que de verdad aparece en los titulos
+    el anuncio de Temu dice "ODYSEY" por "Odyssey" y sin esto una
+    fragancia bien cambiada se leeria como fragancia nueva.
+    """
+    return re.sub(r"(.)\1+", r"\1", texto)
+
+
+def fragancias_en(texto) -> set:
+    """Que fragancias del catalogo menciona un titulo."""
+    plano = _sin_dobles(normalizar(texto))
+    return {f for f in FRAGANCIAS if _sin_dobles(f) in plano}
+
+
+def _casi_igual(a: str, b: str) -> bool:
+    """Si dos palabras se diferencian en una letra como mucho.
+
+    Los titulos del catalogo tienen erratas de verdad: hay un anuncio que
+    dice "Mermerize" por "Mesmerize". Sin esta tolerancia, un pedido escrito
+    bien se leeria como un pack distinto.
+    """
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) <= 1
+    corto, largo = (a, b) if len(a) < len(b) else (b, a)
+    for i in range(len(largo)):
+        if largo[:i] + largo[i + 1:] == corto:
+            return True
+    return False
+
+
+def fragancia_de_mas(titulo_de_la_foto, titulo_del_pedido) -> list:
+    """Fragancias que nombra el pedido y que el anuncio de la foto no nombra.
+
+    Asimetrico a proposito. El titulo que llega en el pedido es una foto del
+    titulo en el momento de la compra y viene recortado constantemente, asi
+    que le FALTAN palabras del final: eso es normal y no dice nada. Lo que no
+    pasa nunca por recortar es que APAREZCA una fragancia que el anuncio no
+    tenia. Cuando aparece, alguien cambio el contenido del pack.
+
+    Una fragancia solo cuenta como nueva si alguna de sus palabras no esta
+    en el titulo del anuncio ni con una errata. Hace falta porque el
+    catalogo factoriza los nombres: "Far Away EDP. Gold & Infinity" es el
+    mismo pack que "Far Away Gold & Far Away Infinity", y sin esta
+    comprobacion saldria como cambiado.
+    """
+    del_anuncio = fragancias_en(titulo_de_la_foto)
+    palabras = set(_sin_dobles(normalizar(titulo_de_la_foto)).split())
+    de_mas = []
+    for f in fragancias_en(titulo_del_pedido) - del_anuncio:
+        suyas = [p for p in _sin_dobles(f).split()
+                 if len(p) >= LARGO_MINIMO_PALABRA]
+        if any(not any(_casi_igual(p, q) for q in palabras) for p in suyas):
+            de_mas.append(f)
+    return sorted(de_mas)
+
+
 class Catalogo:
     """El indice de fotos, ya ordenado para buscar."""
 
@@ -136,6 +235,11 @@ class Catalogo:
         pid = str(product_id or "").strip()
         if pid and pid in self.por_id:
             e = self.por_id[pid]
+            de_mas = fragancia_de_mas(e["nombre"], nombre)
+            if de_mas:
+                return {"foto": None, "certeza": DUDOSA,
+                        "motivo": _aviso_de_cambio(e["nombre"], nombre, de_mas),
+                        "alternativas": [e]}
             return {"foto": e["foto"], "certeza": SEGURA,
                     "motivo": "id del anuncio", "alternativas": []}
 
@@ -160,11 +264,30 @@ class Catalogo:
 
         unico = candidatos[0]
         if parecido(unico["nombre"], nombre) >= PARECIDO_MINIMO:
+            de_mas = fragancia_de_mas(unico["nombre"], nombre)
+            if de_mas:
+                return {"foto": None, "certeza": DUDOSA,
+                        "motivo": _aviso_de_cambio(unico["nombre"], nombre,
+                                                   de_mas),
+                        "alternativas": [unico]}
             return {"foto": unico["foto"], "certeza": SEGURA,
                     "motivo": "seller SKU y titulo parecido", "alternativas": []}
         return {"foto": None, "certeza": DUDOSA,
                 "motivo": f"el SKU {seller_sku} apunta a otro anuncio",
                 "alternativas": [unico]}
+
+
+
+def _aviso_de_cambio(titulo_de_la_foto, titulo_del_pedido, de_mas) -> str:
+    """El motivo que lee el operario. Tiene que decirle que comprobar."""
+    dice = ", ".join(de_mas)
+    falta = sorted(fragancias_en(titulo_de_la_foto)
+                   - fragancias_en(titulo_del_pedido))
+    if falta:
+        return (f"el pedido dice {dice} y la foto es de {', '.join(falta)}: "
+                "el pack cambio de contenido, guiate por el titulo")
+    return (f"el pedido dice {dice} y el anuncio de la foto no lo menciona: "
+            "guiate por el titulo antes de empaquetar")
 
 
 def _leer(fichero) -> list:
