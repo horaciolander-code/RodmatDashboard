@@ -166,6 +166,121 @@ def test_repetir_el_mismo_alias_no_lo_vuelve_dudoso():
     assert catalogo.anadir_alias(TRES_PERFUMES["product_id"], TITULO_TEMU) == ""
     assert catalogo.resolver(nombre=TITULO_TEMU)["certeza"] == cf.SEGURA
 
+# -- el pack al que le cambian el contenido sin tocar la foto --------------
+#
+# Paso el 8-dic-2026: se agoto la crema de Imari y se sustituyo por otra en
+# tres anuncios de Temu. El titulo cambio, la foto no. `parecido` daba 0,95
+# porque es UNA palabra de veinte, asi que el resolutor decia SEGURA y
+# ensenaba la crema que ya no va dentro.
+
+CINCO_CREMAS = {
+    "product_id": "1731464279123202965", "sku": "AV-SSS/5B",
+    "nombre": "Avon Skin Softener SET of 5 - Far Away, Odyssey, Sweet Honesty,"
+              " Candid and Imari - 2.6 oz Each. Perfumed Floral Skin Softener Set"}
+IMARI_TRES = {
+    "product_id": "1730953205874070421", "sku": "AV-IP/3",
+    "nombre": "Avon Imari Pefume EDT Spray for her 1.7 fl oz and Deodorant"
+              " roll-on 2.6 fl oz and Perfume Cream SET Fragrance Jasmine"
+              " Body Care Floral"}
+# Dos titulos del catalogo real que factorizan o escriben mal la fragancia.
+GOLD_E_INFINITY = {
+    "product_id": "1731871699811996565", "sku": "AV-FGI/2",
+    "nombre": "Far Away EDP 1.7 fl. oz. Set. Gold & Infinity. Set of 2"}
+MERMERIZE = {
+    "product_id": "1731920954395693973", "sku": "AV-MBBB/3",
+    "nombre": "Black Suede, Mermerize Blue & Black Perfume 3.4 fl. oz. Set of 3"}
+
+CAMBIADOS = cf.Catalogo([CINCO_CREMAS, IMARI_TRES, GOLD_E_INFINITY, MERMERIZE])
+
+
+def test_cambiar_una_crema_del_pack_quita_la_foto():
+    """El caso de produccion. Imari por Timeless, una palabra de veinte."""
+    r = CAMBIADOS.resolver(
+        nombre="Avon Skin Softener SET of 5 - Far Away, Odyssey, Sweet Honesty,"
+               " Candid and Timeless - 5 fl oz Each",
+        seller_sku="AV-SSS/5B")
+    assert r["certeza"] == cf.DUDOSA
+    assert r["foto"] is None
+    assert "timeless" in r["motivo"] and "imari" in r["motivo"]
+
+
+def test_lo_pilla_aunque_la_fragancia_venga_mal_escrita():
+    """El anuncio de Temu dice "ODYSEY" por "Odyssey"."""
+    r = CAMBIADOS.resolver(
+        nombre="Avon Imari Original Eau de Toilette Spray 1.7 fl oz, Roll-On"
+               " 2.6 fl oz & ODYSEY Perfumed Body Cream - Set of 3, Women's"
+               " Jasmine Floral Fragrance, Perfume and Body Care Gift Set",
+        seller_sku="AV-IP/3")
+    assert r["certeza"] == cf.DUDOSA
+    assert "odyssey" in r["motivo"]
+
+
+def test_el_id_del_anuncio_no_tapa_un_cambio_de_contenido():
+    """Ni el dato exacto vale si la foto se quedo vieja."""
+    r = CAMBIADOS.resolver(
+        product_id="1731464279123202965",
+        nombre="Avon Skin Softener SET of 5 - Far Away, Odyssey, Sweet Honesty,"
+               " Candid and Timeless - 5 fl oz Each",
+        seller_sku="AV-SSS/5B")
+    assert r["certeza"] == cf.DUDOSA
+
+
+def test_un_catalogo_que_factoriza_el_nombre_no_da_falsa_alarma():
+    """"Far Away EDP. Gold & Infinity" es el mismo pack que "Far Away Gold &
+    Far Away Infinity". Si esto saltara, el almacen perderia fotos buenas."""
+    r = CAMBIADOS.resolver(
+        nombre="Avon Far Away Gold & Far Away Infinity EDP 1.7 fl. oz. SET of 2",
+        seller_sku="AV-FGI/2")
+    assert r["certeza"] == cf.SEGURA
+    assert r["foto"] == "1731871699811996565.jpg"
+
+
+def test_una_errata_en_el_titulo_del_catalogo_no_da_falsa_alarma():
+    """El catalogo dice "Mermerize" por "Mesmerize"; el pedido lo dice bien."""
+    r = CAMBIADOS.resolver(
+        nombre="Avon Black Suede, Mesmerize Blue & Mesmerize Black for Men"
+               " 3.4 fl oz - Set of 3",
+        seller_sku="AV-MBBB/3")
+    assert r["certeza"] == cf.SEGURA
+
+
+def test_un_titulo_recortado_no_cuenta_como_cambio():
+    """Al pedido le faltan palabras del final todo el rato: eso no dice nada.
+
+    Solo cuenta que APAREZCA una fragancia que el anuncio no tenia.
+    """
+    r = CAMBIADOS.resolver(
+        nombre="Avon Skin Softener SET of 5 - Far Away, Odyssey, Sweet Honesty,"
+               " Candid and",
+        seller_sku="AV-SSS/5B")
+    assert r["certeza"] == cf.SEGURA
+
+
+def test_fragancia_de_mas_es_asimetrico():
+    assert cf.fragancia_de_mas("set de Imari", "set de Timeless") == ["timeless"]
+    assert cf.fragancia_de_mas("set de Imari y Timeless", "set de Imari") == []
+
+
+def test_casi_igual_tolera_una_letra():
+    assert cf._casi_igual("mesmerize", "mermerize")
+    assert cf._casi_igual("odysey", "odysey")
+    assert not cf._casi_igual("imari", "timeless")
+    assert not cf._casi_igual("candid", "imari")
+
+
+def test_las_fragancias_de_la_lista_estan_en_el_catalogo_publicado():
+    """Una fragancia que ya no se vende sobra; una que falta es un hueco.
+
+    No exige que esten todas: exige que la lista no se llene de nombres que
+    no existen, que es como deja de significar nada.
+    """
+    titulos = " ".join(cf.normalizar(e["nombre"])
+                       for e in CATALOGO_REAL.por_id.values())
+    huerfanas = [f for f in cf.FRAGANCIAS
+                 if cf._sin_dobles(f) not in cf._sin_dobles(titulos)]
+    assert len(huerfanas) <= 6, f"{len(huerfanas)} fragancias no estan en ningun titulo: {huerfanas}"
+
+
 
 # ── el catalogo que se publica de verdad ────────────────────────────────────
 
